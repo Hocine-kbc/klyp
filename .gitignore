@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+mobile/.expo/
+mobile/dist/
+mobile/dist-check/
