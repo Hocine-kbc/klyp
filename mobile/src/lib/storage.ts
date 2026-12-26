@@ -1,7 +1,14 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { BATCH_LIMIT_OPTIONS, PersistedState, ThemeMode } from '../types';
+import { AlbumSummary, BATCH_LIMIT_OPTIONS, MediaItem, PersistedState, ThemeMode } from '../types';
 
 const STORAGE_KEY = 'klyp_state_v1';
+const LIBRARY_CACHE_KEY = 'klyp_library_cache_v1';
+
+export interface LibraryCache {
+  items: MediaItem[];
+  albums: AlbumSummary[];
+  savedAt: string;
+}
 
 export function createInitialState(): PersistedState {
   return {
@@ -71,5 +78,32 @@ export async function savePersistedState(state: PersistedState): Promise<void> {
     );
   } catch {
     // Ignore storage errors
+  }
+}
+
+export async function loadLibraryCache(): Promise<LibraryCache | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LIBRARY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LibraryCache>;
+    if (!Array.isArray(parsed.items) || !Array.isArray(parsed.albums)) return null;
+    return {
+      items: parsed.items as MediaItem[],
+      albums: parsed.albums as AlbumSummary[],
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date(0).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLibraryCache(items: MediaItem[], albums: AlbumSummary[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      LIBRARY_CACHE_KEY,
+      JSON.stringify({ items, albums, savedAt: new Date().toISOString() } satisfies LibraryCache)
+    );
+  } catch {
+    // Ignore cache errors; the gallery can still be loaded normally.
   }
 }

@@ -7,7 +7,6 @@ import {
   Heart,
   ImagePlus,
   Images,
-  Loader2,
   Moon,
   Play,
   SlidersHorizontal,
@@ -17,6 +16,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { KlypLoader } from './KlypLoader';
 import {
   AccessMode,
   BATCH_LIMIT_OPTIONS,
@@ -144,11 +144,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             disabled={isHydrating || isImporting}
             className="ios-liquid-bubble flex w-full max-w-[350px] flex-col items-center justify-center gap-4 rounded-[34px] px-8 py-12 text-center transition-transform duration-150 active:scale-[0.97] hover:scale-[1.01] disabled:opacity-70"
           >
-            <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#007AFF]/16 text-[#007AFF] ring-1 ring-[#007AFF]/28">
+            <span className="flex h-20 w-20 items-center justify-center">
               {isHydrating || isImporting ? (
-                <Loader2 className="h-9 w-9 animate-spin" strokeWidth={2} />
+                <KlypLoader size={80} />
               ) : (
-                <ImagePlus className="h-9 w-9" strokeWidth={1.9} />
+                <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#007AFF]/16 text-[#007AFF] ring-1 ring-[#007AFF]/28">
+                  <ImagePlus className="h-9 w-9" strokeWidth={1.9} />
+                </span>
               )}
             </span>
             <div className="flex flex-col gap-1.5">

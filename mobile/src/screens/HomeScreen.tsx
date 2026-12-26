@@ -1,9 +1,10 @@
 import React from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Images, ShieldCheck } from 'lucide-react-native';
 import { formatBytes } from '../types';
 import { useKlyp } from '../context/KlypContext';
 import { useTheme } from '../context/ThemeContext';
+import { KlypLoader } from '../components/KlypLoader';
 import { GlassButton, LiquidGlass } from '../components/LiquidGlass';
 import { HomeIllustration } from '../components/HomeIllustration';
 import { useTabChrome } from '../components/tabChrome';
@@ -86,7 +87,7 @@ export function HomeScreen() {
   if (loadingLibrary && remainingMedia.length === 0 && scopedMedia.length === 0) {
     return (
       <View style={[styles.loading, contentPad]}>
-        <ActivityIndicator color={colors.blue} size="large" />
+        <KlypLoader />
         <Text style={{ color: colors.textMuted, marginTop: 12 }}>Ouverture de la galerie…</Text>
       </View>
     );

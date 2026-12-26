@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Dimensions, LayoutChangeEvent, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { BlurView } from 'expo-blur';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   runOnJS,
+  useAnimatedReaction,
+  useAnimatedProps,
+  useDerivedValue,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
   withRepeat,
+  withSequence,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
 import {
@@ -20,6 +26,7 @@ import {
   Heart,
   Images,
   RotateCcw,
+  Share as ShareIcon,
   ThumbsUp,
   Trash2,
   Undo2,
@@ -28,13 +35,21 @@ import {
 import { Decision, FAVORITES_ALBUM_NAME, MediaItem, formatDateShortFr, formatTimeFr } from '../types';
 import { useKlyp } from '../context/KlypContext';
 import { useTheme } from '../context/ThemeContext';
+import { KlypLoader } from '../components/KlypLoader';
 import { fitMediaSize, GlassButton, LiquidGlass } from '../components/LiquidGlass';
 import { MediaView } from '../components/MediaView';
+import { Dust } from '../components/Dust';
 import { AlbumSheet } from '../components/AlbumSheet';
 import { useTabChrome } from '../components/tabChrome';
+import { resolveAssetUri } from '../lib/library';
+import { getPhotoDisplay, getPhotoOriginal, getPhotoThumbnail, peekPhotoThumbnail, prefetchPhotos } from '../lib/photoThumbnails';
 
 const SWIPE_THRESHOLD = 56;
 const SWIPE_VELOCITY = 720;
+const REVEAL_DISTANCE = 150;
+const UNDER_FADE = 0.38;
+const DUST_MS = 750;
+const AnimatedBlurView = Animated.createAnimatedComponent(BlurView);
 
 function LiquidGauge({
   trashCount,
@@ -159,11 +174,51 @@ function shouldCommitSwipe(translationX: number, velocityX: number) {
   return false;
 }
 
-function KeepStamp({ color }: { color: string }) {
+function Stamp({ Icon, label, color }: { Icon: typeof ThumbsUp; label: string; color: string }) {
+  // Verre teinté : fond sombre translucide, voile et bordure de la couleur. Pas de BlurView,
+  // son rendu se dégrade sous une opacité animée.
+  const tint = <View style={[StyleSheet.absoluteFill, { backgroundColor: color, opacity: 0.34 }]} />;
   return (
-    <View style={[styles.thumbBadge, { backgroundColor: color, shadowColor: color }]}>
-      <ThumbsUp size={30} color="#fff" fill="#fff" strokeWidth={1.6} />
-    </View>
+    <>
+      <View style={[styles.stampBadge, { borderColor: color, shadowColor: color }]}>
+        <View style={styles.stampGlass}>
+          {tint}
+          <View style={styles.stampSheen} />
+          <Icon size={30} color="#fff" strokeWidth={2} />
+        </View>
+      </View>
+      <View style={[styles.stampPill, { borderColor: color }]}>
+        {tint}
+        <Text style={styles.stampText}>{label}</Text>
+      </View>
+    </>
+  );
+}
+
+// Affiche la pastille puis l'efface. Lancé sur le thread UI, à l'instant du lâcher.
+function flashStamp(flash: SharedValue<number>) {
+  'worklet';
+  flash.value = withSequence(
+    withTiming(1, { duration: 0 }),
+    withDelay(300, withTiming(0, { duration: 200 }))
+  );
+}
+
+// Toujours montée et indépendante de la carte, qui part aussitôt.
+function ReleasedStamp({ keep, color, flash }: { keep: boolean; color: string; flash: SharedValue<number> }) {
+  const style = useAnimatedStyle(() => ({
+    opacity: flash.value,
+    transform: [{ scale: 1 + flash.value * 0.15 }, { rotate: keep ? '-8deg' : '8deg' }],
+  }));
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      style={[styles.stamp, keep ? styles.stampLeft : styles.stampRight, style]}
+    >
+      <Stamp Icon={keep ? ThumbsUp : Trash2} label={keep ? 'Conserver' : 'Supprimer'} color={color} />
+    </Animated.View>
   );
 }
 
@@ -179,10 +234,17 @@ function DeckCard({
   exitDistance,
   width,
   height,
+  left,
+  top,
   keepColor,
   trashColor,
+  showOriginal,
+  reveal,
+  keepFlash,
+  trashFlash,
   onDecide,
   onLeaveDone,
+  onOriginalState,
 }: {
   item: MediaItem;
   active: boolean;
@@ -195,16 +257,30 @@ function DeckCard({
   exitDistance: number;
   width: number;
   height: number;
+  left: number;
+  top: number;
   keepColor: string;
   trashColor: string;
+  showOriginal?: boolean;
+  reveal: SharedValue<number>;
+  keepFlash: SharedValue<number>;
+  trashFlash: SharedValue<number>;
   onDecide: (decision: Decision, startX: number, startY: number, velocityX: number) => void;
   onLeaveDone?: (mediaId: string) => void;
+  onOriginalState?: (state: 'idle' | 'loading' | 'ready' | 'error', detail?: string) => void;
 }) {
   const translateX = useSharedValue(leaving ? leaveStartX : 0);
   const translateY = useSharedValue(leaving ? leaveStartY : 0);
   const zoom = useSharedValue(active || leaving ? 1 : 0.93);
-  const fade = useSharedValue(active || leaving ? 1 : 0.45);
+  const fade = useSharedValue(active || leaving ? 1 : UNDER_FADE);
+  const appear = useSharedValue(active || leaving ? 1 : 0);
+  const blurOpacity = useSharedValue(active || leaving ? 0 : 1);
   const flyingOut = useSharedValue(0);
+  const activeSV = useSharedValue(active ? 1 : 0);
+  const leavingSV = useSharedValue(leaving ? 1 : 0);
+  const dust = useSharedValue(0);
+  const dustReady = useSharedValue(0);
+  const evaporating = leaving && leaveDecision === 'trash';
   const wasActive = useRef(active);
   const leaveStarted = useRef(false);
   const onDecideRef = useRef(onDecide);
@@ -228,18 +304,56 @@ function DeckCard({
   }, []);
 
   useEffect(() => {
+    activeSV.value = active ? 1 : 0;
+    leavingSV.value = leaving ? 1 : 0;
+  }, [active, activeSV, leaving, leavingSV]);
+
+  useEffect(() => {
+    if (!leaving) return undefined;
+    const timer = setTimeout(() => {
+      notifyLeft();
+    }, evaporating ? DUST_MS + 100 : 260);
+    return () => clearTimeout(timer);
+  }, [evaporating, leaving, notifyLeft]);
+
+  useEffect(() => {
+    if (evaporating && leaveFromButton) {
+      translateX.value = withTiming(-exitDistance * 0.8, { duration: DUST_MS, easing: Easing.inOut(Easing.sin) });
+      dust.value = withTiming(1, { duration: DUST_MS, easing: Easing.linear });
+    }
+  }, [evaporating, leaveFromButton, dust, exitDistance, translateX]);
+
+  useEffect(() => {
+    if (active || leaving) {
+      appear.value = 1;
+      return;
+    }
+    appear.value = 0;
+    appear.value = withTiming(1, { duration: 420, easing: Easing.out(Easing.quad) });
+  }, [active, appear, leaving]);
+
+  useAnimatedReaction(
+    () => reveal.value,
+    (progress) => {
+      if (leavingSV.value || activeSV.value) return;
+      zoom.value = 0.93 + progress * 0.07;
+      fade.value = UNDER_FADE + progress * (1 - UNDER_FADE);
+      blurOpacity.value = 1 - progress;
+    }
+  );
+
+  useEffect(() => {
     if (leaving) {
-      if (!leaveStarted.current && (leaveFromButton || flyingOut.value === 0)) {
+      if (leaveDecision !== 'trash' && !leaveStarted.current && (leaveFromButton || flyingOut.value === 0)) {
         leaveStarted.current = true;
         flyingOut.value = 1;
-        const direction = leaveDecision === 'keep' ? 1 : -1;
-        const dest = direction * exitDistance;
+        const dest = exitDistance;
         const duration = flyDuration(Math.abs(dest - translateX.value), leaveVelocityX ?? 0);
         translateX.value = withTiming(dest, {
           duration,
           easing: Easing.bezier(0.22, 0.72, 0.18, 1),
         });
-        translateY.value = withTiming(translateY.value + direction * -20, {
+        translateY.value = withTiming(translateY.value + -20, {
           duration,
           easing: Easing.bezier(0.22, 0.72, 0.18, 1),
         });
@@ -261,17 +375,18 @@ function DeckCard({
       if (!wasActive.current) {
         translateX.value = 0;
         translateY.value = 0;
-        zoom.value = 0.93;
-        fade.value = 0.45;
-        zoom.value = withTiming(1, { duration: 160, easing: Easing.out(Easing.cubic) });
-        fade.value = withTiming(1, { duration: 140, easing: Easing.out(Easing.quad) });
+        zoom.value = withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) });
+        fade.value = withTiming(1, { duration: 220, easing: Easing.out(Easing.quad) });
+        blurOpacity.value = withTiming(0, { duration: 220, easing: Easing.out(Easing.quad) });
       } else {
         zoom.value = 1;
         fade.value = 1;
+        blurOpacity.value = 0;
       }
     } else {
       zoom.value = 0.93;
-      fade.value = 0.45;
+      fade.value = UNDER_FADE;
+      blurOpacity.value = 1;
       translateX.value = 0;
       translateY.value = 0;
     }
@@ -285,6 +400,7 @@ function DeckCard({
     leaveFromButton,
     leaveVelocityX,
     leaving,
+    blurOpacity,
     translateX,
     translateY,
     zoom,
@@ -295,9 +411,15 @@ function DeckCard({
       Gesture.Pan()
         .enabled(active && !leaving)
         .activeOffsetX([-10, 10])
+        // Un nouveau swipe efface aussitôt la pastille du précédent.
+        .onStart(() => {
+          keepFlash.value = 0;
+          trashFlash.value = 0;
+        })
         .onUpdate((event) => {
           translateX.value = event.translationX;
           translateY.value = event.translationY * 0.16;
+          reveal.value = Math.min(1, Math.abs(event.translationX) / REVEAL_DISTANCE);
         })
         .onEnd((event) => {
           const startX = event.translationX;
@@ -305,22 +427,36 @@ function DeckCard({
           if (!shouldCommitSwipe(startX, event.velocityX)) {
             translateX.value = withSpring(0, { damping: 20, stiffness: 280 });
             translateY.value = withSpring(0, { damping: 20, stiffness: 280 });
+            reveal.value = withSpring(0, { damping: 20, stiffness: 280 });
             return;
           }
           const decision: Decision =
             startX < 0 || (startX === 0 && event.velocityX < 0) ? 'trash' : 'keep';
-          const direction = decision === 'keep' ? 1 : -1;
-          const dest = direction * exitDistance;
+          flashStamp(decision === 'keep' ? keepFlash : trashFlash);
+          if (decision === 'trash') {
+            flyingOut.value = 1;
+            reveal.value = withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) });
+            translateX.value = withTiming(-exitDistance * 0.8, { duration: DUST_MS, easing: Easing.out(Easing.sin) });
+            translateY.value = withTiming(startY - 40, { duration: DUST_MS, easing: Easing.out(Easing.sin) });
+            dust.value = withTiming(1, { duration: DUST_MS, easing: Easing.linear }, (finished) => {
+              if (finished) runOnJS(notifyLeft)();
+            });
+            runOnJS(markLeaveStarted)();
+            runOnJS(emitDecide)(decision, startX, startY, event.velocityX);
+            return;
+          }
+          const dest = exitDistance;
           const duration = flyDuration(Math.abs(dest - startX), event.velocityX);
           flyingOut.value = 1;
           translateX.value = withTiming(dest, {
             duration,
             easing: Easing.out(Easing.cubic),
           });
-          translateY.value = withTiming(startY + direction * -16, {
+          translateY.value = withTiming(startY + -16, {
             duration,
             easing: Easing.out(Easing.cubic),
           });
+          reveal.value = withTiming(1, { duration, easing: Easing.out(Easing.cubic) });
           fade.value = withDelay(
             duration * 0.7,
             withTiming(0, { duration: duration * 0.3, easing: Easing.in(Easing.quad) }, (finished) => {
@@ -330,27 +466,66 @@ function DeckCard({
           runOnJS(markLeaveStarted)();
           runOnJS(emitDecide)(decision, startX, startY, event.velocityX);
         }),
-    [active, emitDecide, exitDistance, fade, flyingOut, leaving, markLeaveStarted, notifyLeft, translateX, translateY]
+    [active, emitDecide, exitDistance, fade, flyingOut, leaving, markLeaveStarted, notifyLeft, reveal, translateX, translateY, dust, keepFlash, trashFlash]
   );
 
-  const cardStyle = useAnimatedStyle(() => ({
-    opacity: fade.value,
+  const cardStyle = useAnimatedStyle(() => {
+    const dusting = dust.value > 0 && dustReady.value === 1;
+    return {
+    backgroundColor: dusting ? 'transparent' : '#0f172a',
+    overflow: dusting ? 'visible' : 'hidden',
+    shadowOpacity: dusting ? 0 : 0.32,
+    // Sans poussière (vidéo, image pas prête, web), la carte disparaît en fondu.
+    opacity: (leavingSV.value ? fade.value : 1) * (dustReady.value ? 1 : 1 - dust.value),
     transform: [
       { translateX: translateX.value },
       { translateY: translateY.value },
       { rotate: `${translateX.value * 0.04}deg` },
       { scale: zoom.value },
     ],
+    };
+  });
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: leavingSV.value
+      ? 0
+      : Math.min(1, (1 - appear.value) * 0.92 + (1 - fade.value) * 0.62),
+  }));
+  const blurProps = useAnimatedProps(() => ({
+    intensity: Math.max(1, Math.round(blurOpacity.value * 36)),
   }));
 
-  const keepStyle = useAnimatedStyle(() => ({
-    opacity: active && !leaving ? Math.max(0, Math.min(1, translateX.value / SWIPE_THRESHOLD)) : 0,
-    transform: [{ scale: 0.75 + Math.max(0, Math.min(1, translateX.value / SWIPE_THRESHOLD)) * 0.25 }],
+  // La photo cède la place aux grains dès le départ.
+  const wholeStyle = useAnimatedStyle(() => ({
+    opacity: dust.value > 0 && dustReady.value ? 0 : 1,
   }));
-  const trashStyle = useAnimatedStyle(() => ({
-    opacity: active && !leaving ? Math.max(0, Math.min(1, -translateX.value / SWIPE_THRESHOLD)) : 0,
-    transform: [{ scale: 0.75 + Math.max(0, Math.min(1, -translateX.value / SWIPE_THRESHOLD)) * 0.25 }],
-  }));
+
+  // Rebond quand le swipe est assez loin pour être validé.
+  const keepPop = useDerivedValue(() =>
+    withSpring(translateX.value >= SWIPE_THRESHOLD ? 1 : 0, { damping: 8, stiffness: 260 })
+  );
+  const trashPop = useDerivedValue(() =>
+    withSpring(translateX.value <= -SWIPE_THRESHOLD ? 1 : 0, { damping: 8, stiffness: 260 })
+  );
+  const keepStyle = useAnimatedStyle(() => {
+    const progress = Math.max(0, Math.min(1, translateX.value / SWIPE_THRESHOLD));
+    return {
+      opacity: flyingOut.value || leavingSV.value || !active || leaving ? 0 : progress,
+      transform: [
+        { scale: 0.5 + progress * 0.45 + keepPop.value * 0.2 },
+        { rotate: `${-18 + keepPop.value * 10}deg` },
+      ],
+    };
+  });
+  const trashStyle = useAnimatedStyle(() => {
+    const progress = Math.max(0, Math.min(1, -translateX.value / SWIPE_THRESHOLD));
+    return {
+      opacity: flyingOut.value || leavingSV.value || !active || leaving ? 0 : progress,
+      transform: [
+        { scale: 0.5 + progress * 0.45 + trashPop.value * 0.2 },
+        { rotate: `${18 - trashPop.value * 10}deg` },
+      ],
+    };
+  });
 
   return (
     <>
@@ -360,22 +535,48 @@ function DeckCard({
           style={[
             styles.card,
             leaving ? styles.flyingCard : active ? styles.activeCard : styles.nextCard,
-            width > 0 ? { width, height } : null,
+            width > 0 ? { width, height, left, top, maxWidth: width, maxHeight: height } : null,
             cardStyle,
           ]}
         >
-          <MediaView item={item} interactiveVideo={active && !leaving} contentFit="cover" />
+          <Animated.View style={[StyleSheet.absoluteFill, wholeStyle]}>
+            <MediaView
+              item={item}
+              interactiveVideo={active && !leaving}
+              showOriginal={Boolean(active && !leaving && showOriginal)}
+              contentFit="cover"
+              onOriginalState={active && !leaving ? onOriginalState : undefined}
+            />
+          </Animated.View>
+          {(active || evaporating) && item.type === 'photo' && width > 0 ? (
+            <Dust
+              uri={peekPhotoThumbnail(item.id) ?? item.src}
+              width={width}
+              height={height}
+              progress={dust}
+              ready={dustReady}
+            />
+          ) : null}
+          {!active && !leaving ? (
+            <>
+              <AnimatedBlurView
+                pointerEvents="none"
+                tint="dark"
+                animatedProps={blurProps}
+                style={StyleSheet.absoluteFill}
+              />
+              <Animated.View pointerEvents="none" style={[styles.underScrim, scrimStyle]} />
+            </>
+          ) : null}
         </Animated.View>
       </GestureDetector>
       {active && !leaving ? (
         <>
           <Animated.View pointerEvents="none" style={[styles.stamp, styles.stampLeft, keepStyle]}>
-            <KeepStamp color={keepColor} />
-            <Text style={[styles.stampText, { color: keepColor }]}>Conserver</Text>
+            <Stamp Icon={ThumbsUp} label="Conserver" color={keepColor} />
           </Animated.View>
           <Animated.View pointerEvents="none" style={[styles.stamp, styles.stampRight, trashStyle]}>
-            <Trash2 size={42} color={trashColor} fill={trashColor} />
-            <Text style={[styles.stampText, { color: trashColor }]}>Supprimer</Text>
+            <Stamp Icon={Trash2} label="Supprimer" color={trashColor} />
           </Animated.View>
         </>
       ) : null}
@@ -388,6 +589,7 @@ export function SwipeScreen() {
   const { headerHeight, tabBarHeight } = useTabChrome();
   const {
     permissionGranted,
+    loadingLibrary,
     remainingMedia,
     scopedMedia,
     media,
@@ -403,19 +605,64 @@ export function SwipeScreen() {
     setActiveScreen,
     openResetDialog,
     requestAccess,
+    showToast,
   } = useKlyp();
 
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
-  const queue = useMemo(
-    () => remainingMedia.filter((item) => !skippedIds.includes(item.id)),
-    [remainingMedia, skippedIds]
-  );
+  const [leaving, setLeaving] = useState<LeavingCard[]>([]);
+  const [deckIds, setDeckIds] = useState<string[]>([]);
+  const [pinnedNextId, setPinnedNextId] = useState<string | null>(null);
+  const deckResetKey = `${state.sortOrder}|${state.sortScope}|${state.selectedAlbum ?? ''}|${state.smartFilter ?? ''}`;
+  const deckResetRef = useRef(deckResetKey);
+
+  useEffect(() => {
+    const remainingIds = remainingMedia.map((item) => item.id);
+    if (deckResetRef.current !== deckResetKey) {
+      deckResetRef.current = deckResetKey;
+      setDeckIds(remainingIds);
+      return;
+    }
+    setDeckIds((prev) => {
+      const remainingSet = new Set(remainingIds);
+      const kept = prev.filter((id) => remainingSet.has(id));
+      const prevSet = new Set(prev);
+      const hasNewItems = remainingIds.some((id) => !prevSet.has(id));
+      const next = prev.length === 0 || hasNewItems ? remainingIds : kept;
+      return next.length === prev.length && next.every((id, index) => id === prev[index]) ? prev : next;
+    });
+  }, [deckResetKey, remainingMedia]);
+
+  const queue = useMemo(() => {
+    const byId = new Map(remainingMedia.map((item) => [item.id, item]));
+    const orderedIds = deckIds.length > 0 ? deckIds : remainingMedia.map((item) => item.id);
+    const visible = orderedIds
+      .map((id) => byId.get(id))
+      .filter((item): item is MediaItem => item != null && !skippedIds.includes(item.id));
+    if (pinnedNextId) {
+      const pinnedIndex = visible.findIndex((item) => item.id === pinnedNextId);
+      if (pinnedIndex > 0) {
+        const [pinned] = visible.splice(pinnedIndex, 1);
+        visible.unshift(pinned);
+      }
+    }
+    if (visible.length > 0 || remainingMedia.length === 0 || leaving.length > 0) {
+      return visible;
+    }
+    return remainingMedia;
+  }, [deckIds, leaving.length, pinnedNextId, remainingMedia, skippedIds]);
   const current = queue[0] ?? null;
-  const stack = queue.slice(0, 2);
+  const upcoming = queue[1] ?? null;
+  const reveal = useSharedValue(0);
   const [albumOpen, setAlbumOpen] = useState(false);
   const [stage, setStage] = useState({ w: 0, h: 0 });
-  const [leaving, setLeaving] = useState<LeavingCard[]>([]);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [hdState, setHdState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const keepFlash = useSharedValue(0);
+  const trashFlash = useSharedValue(0);
   const pendingId = useRef<string | null>(null);
+  const pendingButtonDecisions = useRef<Map<string, Decision>>(new Map());
+  const handleDecideRef = useRef(handleDecide);
+  handleDecideRef.current = handleDecide;
   const exitDistance = Math.max(stage.w, 360) + 220;
 
   const launchDecision = (
@@ -428,12 +675,19 @@ export function SwipeScreen() {
   ) => {
     if (pendingId.current === item.id) return;
     pendingId.current = item.id;
+    setPinnedNextId(upcoming?.id ?? null);
     setSkippedIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
     setLeaving((prev) => [
       ...prev.filter((entry) => entry.item.id !== item.id).slice(-4),
       { item, decision, startX, startY, velocityX, fromButton },
     ]);
-    handleDecide(item.id, decision);
+    if (fromButton) {
+      // The button uses the same leaving animation as a manual swipe.
+      // The decision is committed only when that animation finishes.
+      pendingButtonDecisions.current.set(item.id, decision);
+    } else {
+      handleDecide(item.id, decision);
+    }
   };
   const launchDecisionRef = useRef(launchDecision);
   launchDecisionRef.current = launchDecision;
@@ -446,12 +700,71 @@ export function SwipeScreen() {
 
   const decide = (decision: Decision) => {
     if (!current) return;
+    flashStamp(decision === 'keep' ? keepFlash : trashFlash);
     launchDecision(current, decision, 0, 0, 0, true);
   };
 
+  const [sharing, setSharing] = useState(false);
+  const currentIdRef = useRef(current?.id);
+  currentIdRef.current = current?.id;
+
+  const shareCurrent = async () => {
+    if (!current || sharing) return;
+    const { id, type } = current;
+    setSharing(true);
+    try {
+      // Pour envoyer, on prend l'original (téléchargé d'iCloud si besoin).
+      const original = type === 'photo' ? await getPhotoOriginal(id).catch(() => null) : null;
+      const uri = original ?? (await resolveAssetUri(id));
+      if (!uri.startsWith('file://')) throw new Error('Fichier indisponible sur l’iPhone');
+      // Photo swipée pendant le téléchargement : ne pas ouvrir le partage sur l'ancienne.
+      if (currentIdRef.current === id) await Share.share({ url: uri });
+    } catch (error) {
+      Alert.alert('Partage impossible', error instanceof Error ? error.message : undefined);
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handleOriginalState = useCallback(
+    (state: 'idle' | 'loading' | 'ready' | 'error', detail?: string) => {
+      setHdState(state);
+      if (state === 'error') {
+        setShowOriginal(false);
+        // Alerte et non toast : le détail iOS doit rester lisible.
+        Alert.alert('Impossible de charger l’original HD', detail);
+      }
+    },
+    []
+  );
+
   const finishLeave = useCallback((mediaId: string) => {
-    setLeaving((prev) => prev.filter((entry) => entry.item.id !== mediaId));
+    const pendingDecision = pendingButtonDecisions.current.get(mediaId);
+    if (pendingDecision) {
+      pendingButtonDecisions.current.delete(mediaId);
+      handleDecideRef.current(mediaId, pendingDecision);
+    }
+    setLeaving((prev) => {
+      const next = prev.filter((entry) => entry.item.id !== mediaId);
+      if (next.length === 0) setPinnedNextId(null);
+      return next;
+    });
   }, []);
+
+  useEffect(() => {
+    setShowOriginal(false);
+    setHdState('idle');
+    reveal.value = 0;
+  }, [current?.id, reveal]);
+
+  useEffect(() => {
+    const upcomingItems = queue.slice(0, 3);
+    void prefetchPhotos(upcomingItems.map((item) => item.id));
+    upcomingItems.forEach((item) => {
+      void getPhotoThumbnail(item.id);
+      void getPhotoDisplay(item.id);
+    });
+  }, [queue]);
 
   useEffect(() => {
     const remainingIds = new Set(remainingMedia.map((item) => item.id));
@@ -471,16 +784,6 @@ export function SwipeScreen() {
     const { width, height } = event.nativeEvent.layout;
     setStage({ w: width, h: height });
   };
-
-  if (!permissionGranted) {
-    return (
-      <View style={[styles.center, { paddingTop: headerHeight, paddingBottom: tabBarHeight }]}>
-        <GlassButton onPress={() => void requestAccess()} style={styles.cta}>
-          <Text style={{ color: colors.blue, fontWeight: '700' }}>Autoriser Photos</Text>
-        </GlassButton>
-      </View>
-    );
-  }
 
   return (
     <View style={[styles.wrap, { paddingTop: headerHeight, paddingBottom: tabBarHeight }]}>
@@ -525,83 +828,163 @@ export function SwipeScreen() {
           batchLimit={state.batchLimit}
           onPress={() => setActiveScreen('trash')}
         />
-        <GlassButton onPress={() => setActiveScreen('home')} style={[styles.round44, { marginLeft: 'auto' }]}>
+        <GlassButton
+          onPress={() => {
+            if (current?.type !== 'photo') {
+              showToast('HD disponible pour les photos');
+              return;
+            }
+            setShowOriginal((value) => !value);
+          }}
+          style={[
+            styles.round44,
+            styles.hdButton,
+            showOriginal ? { backgroundColor: 'rgba(0,122,255,0.24)', borderColor: 'rgba(0,122,255,0.62)' } : null,
+          ]}
+          accessibilityLabel={showOriginal ? 'Afficher l’aperçu' : 'Afficher l’original en haute qualité'}
+        >
+          <Text style={[styles.hdText, { color: showOriginal ? colors.blue : colors.text }]}>
+            {hdState === 'loading' ? '…' : 'HD'}
+          </Text>
+        </GlassButton>
+        <GlassButton onPress={() => setActiveScreen('home')} style={[styles.round44, styles.closeButton]}>
           <X size={20} color={colors.text} />
         </GlassButton>
       </View>
 
       <View style={styles.stage} onLayout={onStageLayout}>
-        {current || leaving.length > 0 ? (
+        {!permissionGranted ? (
+          <View style={styles.stageCenter}>
+            <LiquidGlass variant="card" style={styles.emptyCard}>
+              <Images size={42} color={colors.textMuted} />
+              <Text style={[styles.doneTitle, { color: colors.text }]}>Aucune photo à afficher</Text>
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                Autorise l’accès à tes photos pour commencer le tri.
+              </Text>
+              <GlassButton onPress={() => void requestAccess()} style={styles.cta}>
+                <Text style={{ color: colors.blue, fontWeight: '700' }}>Autoriser Photos</Text>
+              </GlassButton>
+            </LiquidGlass>
+          </View>
+        ) : loadingLibrary && remainingMedia.length === 0 && scopedMedia.length === 0 ? (
+          <View style={styles.stageCenter}>
+            <KlypLoader />
+            <Text style={{ color: colors.textMuted, marginTop: 16 }}>Ouverture de la galerie…</Text>
+          </View>
+        ) : current || leaving.length > 0 ? (
           <>
             {[
-              ...stack
-                .filter((item) => !leaving.some((entry) => entry.item.id === item.id))
-                .slice()
-                .reverse()
-                .map((item) => ({ item, leave: null as LeavingCard | null })),
+              ...(upcoming &&
+              upcoming.id !== current?.id &&
+              !leaving.some((entry) => entry.item.id === upcoming.id)
+                ? [{ item: upcoming, leave: null as LeavingCard | null }]
+                : []),
+              ...(current && !leaving.some((entry) => entry.item.id === current.id)
+                ? [{ item: current, leave: null as LeavingCard | null }]
+                : []),
               ...leaving.map((entry) => ({ item: entry.item, leave: entry })),
             ].map(({ item, leave }) => {
-              const size =
-                stage.w > 0 && stage.h > 0
-                  ? fitMediaSize(stage.w * 0.94, stage.h * 0.96, item.width, item.height)
-                  : { width: 0, height: 0 };
+              const windowSize = Dimensions.get('window');
+              const maxStageW = Math.max(200, windowSize.width - 16);
+              const maxStageH = Math.max(
+                220,
+                windowSize.height - headerHeight - tabBarHeight - 56 - (current || leaving.length > 0 ? 104 : 0)
+              );
+              const stageW = stage.w > 0 ? Math.min(stage.w, maxStageW) : maxStageW;
+              const stageH = stage.h > 0 ? Math.min(stage.h, maxStageH) : maxStageH;
+              const size = fitMediaSize(stageW * 0.94, stageH * 0.96, item.width, item.height);
+              const left = (stageW - size.width) / 2;
+              const top = (stageH - size.height) / 2;
               return (
-                <DeckCard
+                <View
                   key={item.id}
-                  item={item}
-                  active={!leave && item.id === current?.id}
-                  leaving={Boolean(leave)}
-                  leaveDecision={leave?.decision}
-                  leaveVelocityX={leave?.velocityX}
-                  leaveFromButton={leave?.fromButton}
-                  leaveStartX={leave?.startX}
-                  leaveStartY={leave?.startY}
-                  exitDistance={exitDistance}
-                  width={size.width}
-                  height={size.height}
-                  keepColor={colors.green}
-                  trashColor={colors.red}
-                  onDecide={(decision, startX, startY, velocityX) =>
-                    onStackDecide(item, decision, startX, startY, velocityX)
-                  }
-                  onLeaveDone={finishLeave}
-                />
+                  pointerEvents={leave ? 'none' : 'box-none'}
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { zIndex: leave ? 8 : item.id === current?.id ? 4 : 1 },
+                  ]}
+                >
+                  <DeckCard
+                    item={item}
+                    active={!leave && item.id === current?.id}
+                    leaving={Boolean(leave)}
+                    leaveDecision={leave?.decision}
+                    leaveVelocityX={leave?.velocityX}
+                    leaveFromButton={leave?.fromButton}
+                    leaveStartX={leave?.startX}
+                    leaveStartY={leave?.startY}
+                    exitDistance={exitDistance}
+                    width={size.width}
+                    height={size.height}
+                    left={left}
+                    top={top}
+                    keepColor={colors.green}
+                    trashColor={colors.red}
+                    showOriginal={showOriginal}
+                    reveal={reveal}
+                    keepFlash={keepFlash}
+                    trashFlash={trashFlash}
+                    onOriginalState={handleOriginalState}
+                    onDecide={(decision, startX, startY, velocityX) =>
+                      onStackDecide(item, decision, startX, startY, velocityX)
+                    }
+                    onLeaveDone={finishLeave}
+                  />
+                </View>
               );
             })}
           </>
         ) : (
-          <LiquidGlass variant="card" style={styles.doneCard}>
-            <CheckCircle2 size={44} color={colors.green} />
-            <Text style={[styles.doneTitle, { color: colors.text }]}>
-              {activeFilterLabel !== 'Toutes les photos' ? `${activeFilterLabel} trié` : 'Galerie triée'}
-            </Text>
-            <Text style={{ color: colors.textMuted }}>
-              {processedCount} / {scopedMedia.length} médias traités
-            </Text>
-            {trashMedia.length > 0 ? (
-              <GlassButton onPress={() => setActiveScreen('trash')} style={styles.cta}>
-                <Text style={{ color: colors.blue, fontWeight: '700' }}>
-                  Vérifier la corbeille ({trashMedia.length})
-                </Text>
-              </GlassButton>
-            ) : (
-              <GlassButton onPress={() => setActiveScreen('summary')} style={styles.cta}>
-                <Text style={{ color: colors.blue, fontWeight: '700' }}>Voir le bilan</Text>
-              </GlassButton>
-            )}
-            {isAlbumActive ? (
-              <GlassButton onPress={() => handleSelectScope('all', null)} style={styles.cta}>
-                <Images size={16} color={colors.text} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Toutes les photos</Text>
-              </GlassButton>
-            ) : (
-              <GlassButton onPress={openResetDialog} style={styles.cta}>
-                <RotateCcw size={16} color={colors.text} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Recommencer</Text>
-              </GlassButton>
-            )}
-          </LiquidGlass>
+          <View style={styles.stageCenter}>
+            <LiquidGlass variant="card" style={styles.doneCard}>
+              {scopedMedia.length === 0 ? (
+                <>
+                  <Images size={44} color={colors.textMuted} />
+                  <Text style={[styles.doneTitle, { color: colors.text }]}>Aucune photo à trier</Text>
+                  <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                    {activeFilterLabel !== 'Toutes les photos'
+                      ? `Aucune photo dans « ${activeFilterLabel} ».`
+                      : 'Aucune photo disponible dans cette galerie.'}
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={44} color={colors.green} />
+                  <Text style={[styles.doneTitle, { color: colors.text }]}>
+                    {activeFilterLabel !== 'Toutes les photos' ? `${activeFilterLabel} trié` : 'Galerie triée'}
+                  </Text>
+                  <Text style={{ color: colors.textMuted }}>
+                    {processedCount} / {scopedMedia.length} médias traités
+                  </Text>
+                </>
+              )}
+              {trashMedia.length > 0 ? (
+                <GlassButton onPress={() => setActiveScreen('trash')} style={styles.cta}>
+                  <Text style={{ color: colors.blue, fontWeight: '700' }}>
+                    Vérifier la corbeille ({trashMedia.length})
+                  </Text>
+                </GlassButton>
+              ) : (
+                <GlassButton onPress={() => setActiveScreen('summary')} style={styles.cta}>
+                  <Text style={{ color: colors.blue, fontWeight: '700' }}>Voir le bilan</Text>
+                </GlassButton>
+              )}
+              {isAlbumActive ? (
+                <GlassButton onPress={() => handleSelectScope('all', null)} style={styles.cta}>
+                  <Images size={16} color={colors.text} />
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>Toutes les photos</Text>
+                </GlassButton>
+              ) : (
+                <GlassButton onPress={openResetDialog} style={styles.cta}>
+                  <RotateCcw size={16} color={colors.text} />
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>Recommencer</Text>
+                </GlassButton>
+              )}
+            </LiquidGlass>
+          </View>
         )}
+        <ReleasedStamp keep color={colors.green} flash={keepFlash} />
+        <ReleasedStamp keep={false} color={colors.red} flash={trashFlash} />
       </View>
 
       {current ? (
@@ -618,6 +1001,22 @@ export function SwipeScreen() {
             </GlassButton>
             <Text style={[styles.actionLabel, { color: colors.textMuted }]}>Annuler</Text>
           </View>
+          {/* Share.share n'envoie un fichier que sur iOS. */}
+          {Platform.OS === 'ios' ? (
+            <View style={[styles.actionCol, { paddingTop: 6 }]}>
+              <GlassButton
+                onPress={() => void shareCurrent()}
+                disabled={sharing}
+                style={styles.round56}
+                accessibilityLabel="Partager"
+              >
+                <ShareIcon size={22} color={colors.blue} strokeWidth={2} />
+              </GlassButton>
+              <Text style={[styles.actionLabel, { color: colors.textMuted }]}>
+                {sharing ? 'Préparation…' : 'Partager'}
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.actionCol}>
             <GlassButton onPress={() => decide('keep')} style={styles.round68}>
               <Check size={28} color={colors.green} strokeWidth={2.4} />
@@ -638,24 +1037,40 @@ const styles = StyleSheet.create({
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 6,
+    gap: 6,
+    paddingHorizontal: 2,
     paddingVertical: 6,
   },
   datePill: {
+    flex: 1,
+    minWidth: 0,
     height: 44,
-    maxWidth: 172,
+    maxWidth: 148,
     borderRadius: 999,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     justifyContent: 'center',
   },
   dateText: { fontSize: 12.5, fontWeight: '600' },
   round44: {
     width: 44,
     height: 44,
+    flexShrink: 0,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  closeButton: {
+    marginLeft: 'auto',
+  },
+  hdButton: {
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.3)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  hdText: {
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   gauge: {
     width: 44,
@@ -694,28 +1109,38 @@ const styles = StyleSheet.create({
   },
   stage: {
     flex: 1,
+    minHeight: 0,
+    position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'visible',
   },
+  stageCenter: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   nextCard: {
-    position: 'absolute',
     zIndex: 1,
   },
   activeCard: {
     zIndex: 4,
   },
   flyingCard: {
-    position: 'absolute',
     zIndex: 8,
   },
   leavingLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 8,
   },
+  underScrim: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: '#0f172a',
+  },
   card: {
+    position: 'absolute',
     borderRadius: 26,
     overflow: 'hidden',
     backgroundColor: '#0f172a',
@@ -725,18 +1150,40 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     elevation: 10,
   },
-  thumbBadge: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+  stampBadge: {
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    borderWidth: 1.5,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.45,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+  stampGlass: {
+    flex: 1,
+    borderRadius: 33,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.88)',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.42,
-    shadowRadius: 14,
-    elevation: 8,
+    backgroundColor: 'rgba(15,23,42,0.5)',
+  },
+  stampSheen: {
+    position: 'absolute',
+    top: 4,
+    left: 13,
+    right: 13,
+    height: 20,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  stampPill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    backgroundColor: 'rgba(15,23,42,0.5)',
   },
   stamp: {
     position: 'absolute',
@@ -747,11 +1194,11 @@ const styles = StyleSheet.create({
   },
   stampLeft: { left: 16 },
   stampRight: { right: 16 },
-  stampText: { fontSize: 26, fontWeight: '700' },
+  stampText: { fontSize: 13, fontWeight: '800', color: '#fff' },
   actions: {
     flexDirection: 'row',
     justifyContent: 'center',
-    gap: 28,
+    gap: 22,
     paddingBottom: 8,
     paddingTop: 8,
   },
@@ -773,10 +1220,25 @@ const styles = StyleSheet.create({
   actionLabel: { fontSize: 12, fontWeight: '600' },
   doneCard: {
     width: '92%',
+    maxHeight: '100%',
+    alignSelf: 'center',
     borderRadius: 24,
     padding: 24,
     alignItems: 'center',
     gap: 10,
+  },
+  emptyCard: {
+    width: '92%',
+    maxHeight: '100%',
+    alignSelf: 'center',
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+    gap: 10,
+  },
+  emptyText: {
+    textAlign: 'center',
+    lineHeight: 20,
   },
   doneTitle: { fontSize: 22, fontWeight: '700' },
   cta: {

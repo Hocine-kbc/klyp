@@ -497,9 +497,10 @@ export const SwipeScreen: React.FC<SwipeScreenProps> = ({
               {upcomingMedia[0] && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 left-1/2 max-w-[94%] rounded-[26px] overflow-hidden opacity-45"
+                  className="pointer-events-none absolute top-1/2 left-1/2 max-w-[94%] rounded-[26px] overflow-hidden"
                   style={{
                     transform: 'translate(-50%, -50%) scale(0.93)',
+                    animation: 'under-card-fade 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
                   }}
                 >
                   <div className="rounded-[26px] overflow-hidden leading-none shadow-sm">

@@ -16,7 +16,7 @@ import { MediaView } from '../components/MediaView';
 import { useTabChrome } from '../components/tabChrome';
 
 export function TrashScreen() {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const {
     trashMedia,
     trashBytes,
@@ -47,15 +47,12 @@ export function TrashScreen() {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
-  return (
-    <View style={[styles.wrap, { paddingTop: headerHeight, paddingBottom: tabBarHeight }]}>
+  const listHeader = (
+    <View>
       <Text style={[styles.subtitle, { color: colors.textMuted }]}>
         {trashMedia.length} média{trashMedia.length > 1 ? 's' : ''} à vérifier
         {trashBytes > 0 ? ` · ${formatBytes(trashBytes)}` : ''}
       </Text>
-
-      {trashMedia.length > 0 ? (
-        <>
           {limitReached ? (
             <View style={styles.alert}>
               <AlertTriangle size={16} color="#D70015" />
@@ -91,14 +88,54 @@ export function TrashScreen() {
               </GlassButton>
             )}
           </View>
+    </View>
+  );
 
+  return (
+    <View style={[styles.wrap, { paddingTop: headerHeight }]}>
+      {listHeader}
+      {trashMedia.length > 0 ? (
+        <>
+          {selectMode ? (
+            <View style={[styles.selectBar, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
+              <Text style={{ color: colors.text, fontWeight: '600' }}>
+                {selectedIds.length} sélectionnée{selectedIds.length > 1 ? 's' : ''}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <GlassButton
+                  disabled={selectedIds.length === 0}
+                  onPress={() => {
+                    handleRemoveManyFromTrash(selectedIds);
+                    setSelectedIds([]);
+                    setSelectMode(false);
+                  }}
+                  style={styles.miniBtn}
+                >
+                  <Text style={{ color: colors.green, fontWeight: '700' }}>
+                    {allSelected ? 'Tout récupérer' : 'Récupérer'}
+                  </Text>
+                </GlassButton>
+                <GlassButton
+                  disabled={selectedIds.length === 0}
+                  onPress={() => setConfirmIds(selectedItems.map((item) => item.id))}
+                  style={styles.miniBtn}
+                >
+                  <Text style={{ color: colors.red, fontWeight: '700' }}>Supprimer</Text>
+                </GlassButton>
+              </View>
+            </View>
+          ) : null}
           <FlatList
             style={{ flex: 1 }}
             data={trashMedia}
             keyExtractor={(item) => item.id}
+            showsVerticalScrollIndicator={false}
             numColumns={2}
             columnWrapperStyle={{ gap: 12 }}
-            contentContainerStyle={{ gap: 12, paddingBottom: selectMode ? 90 : 16 }}
+            contentContainerStyle={{
+              gap: 12,
+              paddingBottom: tabBarHeight + 16,
+            }}
             contentInsetAdjustmentBehavior="never"
             renderItem={({ item }) => {
               const selected = selectedIds.includes(item.id);
@@ -138,33 +175,6 @@ export function TrashScreen() {
             }}
           />
 
-          {selectMode ? (
-            <LiquidGlass style={styles.selectBar}>
-              <Text style={{ color: colors.text, fontWeight: '600' }}>
-                {selectedIds.length} sélectionnée{selectedIds.length > 1 ? 's' : ''}
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                <GlassButton
-                  disabled={selectedIds.length === 0}
-                  onPress={() => {
-                    handleRemoveManyFromTrash(selectedIds);
-                    setSelectedIds([]);
-                    setSelectMode(false);
-                  }}
-                  style={styles.miniBtn}
-                >
-                  <Text style={{ color: colors.green, fontWeight: '700' }}>Garder</Text>
-                </GlassButton>
-                <GlassButton
-                  disabled={selectedIds.length === 0}
-                  onPress={() => setConfirmIds(selectedItems.map((item) => item.id))}
-                  style={styles.miniBtn}
-                >
-                  <Text style={{ color: colors.red, fontWeight: '700' }}>Supprimer</Text>
-                </GlassButton>
-              </View>
-            </LiquidGlass>
-          ) : null}
         </>
       ) : (
         <LiquidGlass style={styles.empty}>
@@ -254,7 +264,7 @@ export function TrashScreen() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, minHeight: 0, paddingHorizontal: 16, paddingTop: 8 },
+  wrap: { flex: 1, minHeight: 0, paddingHorizontal: 16 },
   subtitle: { fontSize: 12.5, fontWeight: '500', marginBottom: 10 },
   alert: {
     flexDirection: 'row',
@@ -310,13 +320,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   selectBar: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 12,
+    marginBottom: 12,
     borderRadius: 999,
     padding: 8,
     paddingLeft: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    elevation: 6,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

@@ -539,6 +539,15 @@ html[data-theme="dark"] circle.progress-track {
   animation: fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes under-card-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.42;
+  }
+}
+
 @keyframes liquid-wave-drift {
   0% {
     transform: translate3d(0%, 0, 0);

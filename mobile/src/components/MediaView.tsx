@@ -1,10 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Film, Pause, Play, Volume2, VolumeX } from 'lucide-react-native';
 import { formatDuration, MediaItem } from '../types';
 import { resolveAssetUri } from '../lib/library';
+import {
+  getPhotoDisplay,
+  getPhotoOriginal,
+  getPhotoThumbnail,
+  nativeThumbnailModuleAvailable,
+  peekPhotoDisplay,
+  peekPhotoThumbnail,
+} from '../lib/photoThumbnails';
 
 function displayUri(src: string): string {
   if (src.includes('://')) return src;
@@ -16,8 +24,11 @@ interface MediaViewProps {
   item: MediaItem;
   thumbnail?: boolean;
   interactiveVideo?: boolean;
+  showOriginal?: boolean;
+  blurred?: boolean;
   style?: object;
   contentFit?: 'cover' | 'contain';
+  onOriginalState?: (state: 'idle' | 'loading' | 'ready' | 'error', detail?: string) => void;
 }
 
 function VideoPlayerCard({
@@ -27,24 +38,29 @@ function VideoPlayerCard({
   item: MediaItem;
   interactive: boolean;
 }) {
-  const [uri, setUri] = useState(item.src);
+  const [uri, setUri] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
-  const player = useVideoPlayer(uri, (instance) => {
+  const player = useVideoPlayer(null, (instance) => {
     instance.loop = true;
     instance.muted = true;
   });
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  // La carte peut être swipée pendant le chargement : le lecteur natif est alors déjà libéré.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    resolveAssetUri(item.id).then((next) => {
-      if (!cancelled) setUri(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [item.id]);
+    setUri(null);
+    setPlaying(false);
+    setElapsed(0);
+    player.pause();
+  }, [item.id, player]);
 
   useEffect(() => {
     player.muted = muted;
@@ -61,20 +77,38 @@ function VideoPlayerCard({
     if (player.playing) {
       player.pause();
       setPlaying(false);
-    } else {
+      return;
+    }
+
+    const startPlayback = async () => {
+      let nextUri = uri;
+      if (!nextUri) {
+        nextUri = await resolveAssetUri(item.id);
+        if (!mounted.current) return;
+        await player.replaceAsync(nextUri);
+        if (!mounted.current) return;
+        setUri(nextUri);
+      }
       player.play();
       setPlaying(true);
-    }
+    };
+
+    startPlayback().catch((error) => {
+      if (mounted.current) console.warn('Lecture vidéo impossible', error);
+    });
   };
 
   return (
     <View style={styles.fill}>
-      <VideoView
-        player={player}
-        style={styles.fill}
-        contentFit="contain"
-        nativeControls={false}
-      />
+      <LibraryThumbnail item={item} contentFit="contain" />
+      {uri ? (
+        <VideoView
+          player={player}
+          style={StyleSheet.absoluteFill}
+          contentFit="contain"
+          nativeControls={false}
+        />
+      ) : null}
       {interactive ? (
         <>
           {!playing ? (
@@ -104,29 +138,153 @@ function VideoPlayerCard({
   );
 }
 
-export function MediaView({
+function LibraryThumbnail({
   item,
-  thumbnail = false,
-  interactiveVideo = false,
   style,
-  contentFit = 'cover',
-}: MediaViewProps) {
-  if (item.type === 'video' && interactiveVideo && !thumbnail) {
-    return (
-      <View style={[styles.fill, style]}>
-        <VideoPlayerCard item={item} interactive />
-      </View>
-    );
-  }
+  contentFit,
+  showOriginal = false,
+  blurred = false,
+  onOriginalState,
+}: {
+  item: MediaItem;
+  style?: object;
+  contentFit: 'cover' | 'contain';
+  showOriginal?: boolean;
+  blurred?: boolean;
+  onOriginalState?: (state: 'idle' | 'loading' | 'ready' | 'error', detail?: string) => void;
+}) {
+  const nativeAvailable = nativeThumbnailModuleAvailable();
+  const [thumbnailUri, setThumbnailUri] = useState<string | null>(() => peekPhotoThumbnail(item.id));
+  const [previewUri, setPreviewUri] = useState<string | null>(() => peekPhotoDisplay(item.id));
+  const [thumbnailFailed, setThumbnailFailed] = useState(!nativeAvailable);
+  const [originalUri, setOriginalUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const cachedDisplay = peekPhotoDisplay(item.id);
+    const cachedThumb = peekPhotoThumbnail(item.id);
+    setThumbnailUri(cachedThumb);
+    setPreviewUri(cachedDisplay);
+    setThumbnailFailed(!nativeAvailable);
+
+    if (!nativeAvailable) return undefined;
+    if (cachedDisplay) return undefined;
+
+    getPhotoThumbnail(item.id)
+      .then((uri) => {
+        if (cancelled) return;
+        if (uri) setThumbnailUri((current) => current || uri);
+        else if (!peekPhotoDisplay(item.id)) setThumbnailFailed(true);
+      })
+      .catch(() => {
+        if (!cancelled && !peekPhotoDisplay(item.id)) setThumbnailFailed(true);
+      });
+
+    const loadDisplay = (attempt: number) => {
+      getPhotoDisplay(item.id)
+        .then((uri) => {
+          if (cancelled) return;
+          const sharpUri = peekPhotoDisplay(item.id);
+          if (sharpUri) {
+            setPreviewUri(sharpUri);
+            setThumbnailUri(sharpUri);
+            return;
+          }
+          if (uri) setThumbnailUri(uri);
+          if (attempt < 2) {
+            setTimeout(() => {
+              if (!cancelled) loadDisplay(attempt + 1);
+            }, 700);
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    loadDisplay(0);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, nativeAvailable]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!showOriginal) {
+      setOriginalUri(null);
+      onOriginalState?.('idle');
+      return undefined;
+    }
+
+    onOriginalState?.('loading');
+    let reason: string | undefined;
+    getPhotoOriginal(item.id)
+      .catch((error: Error) => {
+        reason = error.message;
+        return null;
+      })
+      .then(async (nativeUri) => {
+        if (cancelled) return;
+        if (nativeUri) {
+          setOriginalUri(nativeUri);
+          onOriginalState?.('ready');
+          return;
+        }
+        const uri = await resolveAssetUri(item.id);
+        if (cancelled) return;
+        if (uri && !uri.startsWith('ph://') && uri !== item.id) {
+          setOriginalUri(uri);
+          onOriginalState?.('ready');
+          return;
+        }
+        setOriginalUri(null);
+        onOriginalState?.('error', reason);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOriginalUri(null);
+          onOriginalState?.('error');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, onOriginalState, showOriginal]);
+
+  const fallbackToCurrentAsset = !nativeAvailable || thumbnailFailed;
+  const sharpUri = originalUri || previewUri;
+  const uri = sharpUri || thumbnailUri || (fallbackToCurrentAsset ? displayUri(item.src) : null);
 
   return (
     <View style={[styles.fill, style]}>
-      <Image
-        source={{ uri: displayUri(item.src) }}
-        style={styles.fill}
-        contentFit={contentFit}
-        recyclingKey={item.id}
-      />
+      {thumbnailUri ? (
+        <Image
+          source={{ uri: thumbnailUri }}
+          style={StyleSheet.absoluteFill}
+          contentFit={contentFit}
+          cachePolicy="memory-disk"
+          transition={80}
+          blurRadius={blurred ? 28 : 0}
+          recyclingKey={`${item.id}-preview`}
+        />
+      ) : null}
+      {uri && uri !== thumbnailUri ? (
+        <Image
+          source={{ uri }}
+          style={StyleSheet.absoluteFill}
+          contentFit={contentFit}
+          cachePolicy="memory-disk"
+          transition={90}
+          blurRadius={blurred ? 28 : 0}
+          recyclingKey={`${item.id}-${showOriginal ? 'hd' : 'display'}`}
+        />
+      ) : null}
+      {!uri && !thumbnailUri ? <View style={styles.thumbnailPlaceholder} /> : null}
+      {showOriginal ? (
+        <View style={styles.hdBadge}>
+          <Text style={styles.hdBadgeText}>{originalUri ? 'HD' : 'Chargement HD…'}</Text>
+        </View>
+      ) : null}
       {item.type === 'video' ? (
         <View style={styles.badge}>
           <Play size={10} color="#fff" fill="#fff" />
@@ -137,10 +295,45 @@ export function MediaView({
   );
 }
 
+export function MediaView({
+  item,
+  thumbnail = false,
+  interactiveVideo = false,
+  showOriginal = false,
+  blurred = false,
+  style,
+  contentFit = 'cover',
+  onOriginalState,
+}: MediaViewProps) {
+  if (item.type === 'video' && interactiveVideo && !thumbnail) {
+    return (
+      <View style={[styles.fill, style]}>
+        <VideoPlayerCard item={item} interactive />
+      </View>
+    );
+  }
+
+  return (
+    <LibraryThumbnail
+      item={item}
+      style={style}
+      contentFit={contentFit}
+      showOriginal={showOriginal}
+      blurred={blurred}
+      onOriginalState={onOriginalState}
+    />
+  );
+}
+
 const styles = StyleSheet.create({
   fill: {
     width: '100%',
     height: '100%',
+    overflow: 'hidden',
+  },
+  thumbnailPlaceholder: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(148,163,184,0.18)',
   },
   badge: {
     position: 'absolute',
@@ -158,6 +351,20 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 11,
     fontWeight: '600',
+  },
+  hdBadge: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    backgroundColor: 'rgba(0,122,255,0.82)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  hdBadgeText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '700',
   },
   playCenter: {
     position: 'absolute',

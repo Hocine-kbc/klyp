@@ -92,7 +92,10 @@ export function GlassButton({
     maxWidth: flat.maxWidth,
     minHeight: flat.minHeight,
     flex: flat.flex,
+    flexShrink: flat.flexShrink,
     alignSelf: flat.alignSelf,
+    marginLeft: flat.marginLeft,
+    marginRight: flat.marginRight,
   };
 
   return (

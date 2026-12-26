@@ -55,18 +55,21 @@ function classifyMediaFile(file: File): 'photo' | 'video' | null {
 
 const MAX_KEPT_UNDO_CACHE = 10;
 
-function deterministicShuffle<T extends { id: string }>(items: T[], seed: number): T[] {
-  const arr = [...items];
-  let s = seed || 1;
-  const rand = () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rand() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+function hashId(id: string, seed: number): number {
+  let hash = (seed || 1) >>> 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  return arr;
+  return hash >>> 0;
+}
+
+function deterministicShuffle<T extends { id: string }>(items: T[], seed: number): T[] {
+  return [...items].sort((a, b) => {
+    const left = hashId(a.id, seed);
+    const right = hashId(b.id, seed);
+    return left === right ? a.id.localeCompare(b.id) : left - right;
+  });
 }
 
 export default function App() {

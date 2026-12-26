@@ -29,7 +29,13 @@ import {
   openLimitedPicker,
   requestLibraryPermission,
 } from '../lib/library';
-import { createInitialState, loadPersistedState, savePersistedState } from '../lib/storage';
+import {
+  createInitialState,
+  loadLibraryCache,
+  loadPersistedState,
+  saveLibraryCache,
+  savePersistedState,
+} from '../lib/storage';
 import { SCREEN_HREF, screenFromPath } from '../navigation';
 
 interface ToastState {
@@ -80,18 +86,21 @@ interface KlypContextValue {
 
 const KlypContext = createContext<KlypContextValue | null>(null);
 
-function deterministicShuffle<T extends { id: string }>(items: T[], seed: number): T[] {
-  const arr = [...items];
-  let s = seed || 1;
-  const rand = () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rand() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+function hashId(id: string, seed: number): number {
+  let hash = (seed || 1) >>> 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  return arr;
+  return hash >>> 0;
+}
+
+function deterministicShuffle<T extends { id: string }>(items: T[], seed: number): T[] {
+  // Un hash par élément, pas un par comparaison : ce tri repasse à chaque swipe.
+  const hashes = new Map(items.map((item) => [item.id, hashId(item.id, seed)]));
+  return [...items].sort(
+    (a, b) => hashes.get(a.id)! - hashes.get(b.id)! || a.id.localeCompare(b.id)
+  );
 }
 
 export function KlypProvider({ children }: { children: React.ReactNode }) {
@@ -142,9 +151,20 @@ export function KlypProvider({ children }: { children: React.ReactNode }) {
         setAlbums([]);
         return;
       }
+
+      const cachedLibrary = await loadLibraryCache();
+      if (cachedLibrary) {
+        setMedia(cachedLibrary.items);
+        setAlbums(cachedLibrary.albums);
+        // The cached metadata is enough to render the app immediately.
+        // The fresh gallery query continues below in the background.
+        setLoadingLibrary(false);
+      }
+
       const library = await loadPhotoLibrary();
       setMedia(library.items);
       setAlbums(library.albums);
+      void saveLibraryCache(library.items, library.albums);
     } catch {
       showToast('Impossible de lire la galerie');
     } finally {

@@ -1,8 +1,9 @@
 import React from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useKlyp } from '../context/KlypContext';
 import { useTheme } from '../context/ThemeContext';
+import { KlypLoader } from './KlypLoader';
 import { ScreenBackground } from './LiquidGlass';
 import { TopNav } from './TopNav';
 
@@ -13,7 +14,7 @@ export function TabScreenShell({ children }: { children: React.ReactNode }) {
   if (!ready) {
     return (
       <View style={[styles.boot, { backgroundColor: colors.bg }]}>
-        <ActivityIndicator color={colors.blue} />
+        <KlypLoader />
       </View>
     );
   }

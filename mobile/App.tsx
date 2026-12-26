@@ -1,10 +1,11 @@
 import React from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { KlypProvider, useKlyp } from './src/context/KlypContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
+import { KlypLoader } from './src/components/KlypLoader';
 import { ScreenBackground, GlassButton, LiquidGlass } from './src/components/LiquidGlass';
 import { TopNav } from './src/components/TopNav';
 import { BottomTabBar } from './src/components/BottomTabBar';
@@ -33,7 +34,7 @@ function KlypApp() {
   if (!ready) {
     return (
       <View style={[styles.boot, { backgroundColor: colors.bg }]}>
-        <ActivityIndicator color={colors.blue} />
+        <KlypLoader />
       </View>
     );
   }
