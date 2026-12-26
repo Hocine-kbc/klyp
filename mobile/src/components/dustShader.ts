@@ -1,16 +1,17 @@
-// Désintégration en poussière (SkSL). Chaque grain appartient à une couche qui a sa propre
-// trajectoire ; pour chaque pixel, on remonte le mouvement couche par couche jusqu'au grain d'origine.
+// Éclatement en éclats triangulaires (SkSL). Chaque éclat appartient à une couche qui a sa propre
+// trajectoire ; pour chaque pixel, on remonte le mouvement couche par couche jusqu'à l'éclat d'origine.
+// La couche 0 est la plus proche : éclats plus grossis, plus clairs, dessinés devant.
 export const DUST_SKSL = `
 uniform shader image;
 uniform float2 origin;
 uniform float2 size;
 uniform float progress;
 
-const float GRAIN = 3.0;
+const float GRAIN = 11.0;
 const float RADIUS = 26.0;
-const float SWEEP = 0.15;
+const float SWEEP = 0.35;
 const float STAGGER = 0.1;
-const float LIFE = 0.75; // 1 - SWEEP - STAGGER : tout a disparu quand progress vaut 1
+const float LIFE = 0.55; // 1 - SWEEP - STAGGER : tout a disparu quand progress vaut 1
 const int LAYERS = 20;
 
 float hash(float2 p) {
@@ -18,7 +19,11 @@ float hash(float2 p) {
 }
 
 float layerOf(float2 p) {
-  return floor(hash(floor(p / GRAIN)) * float(LAYERS));
+  float2 cell = floor(p / GRAIN);
+  float2 f = fract(p / GRAIN);
+  // Chaque case est coupée en deux triangles.
+  float side = f.x > f.y ? 0.5 : 0.0;
+  return floor(hash(cell + side) * float(LAYERS));
 }
 
 bool inCard(float2 p) {
@@ -29,8 +34,8 @@ bool inCard(float2 p) {
 half4 main(float2 xy) {
   float2 p = xy - origin;
 
-  // Partie encore intacte : le front part de la gauche, côté corbeille.
-  if (inCard(p) && progress <= layerOf(p) / float(LAYERS) * STAGGER + SWEEP * p.x / size.x) {
+  // Partie encore intacte : le front part de la droite, le bord qui reste visible en glissant à gauche.
+  if (inCard(p) && progress <= layerOf(p) / float(LAYERS) * STAGGER + SWEEP * (1.0 - p.x / size.x)) {
     return image.eval(xy);
   }
 
@@ -38,17 +43,20 @@ half4 main(float2 xy) {
   for (int i = 0; i < LAYERS; i++) {
     float k = float(i);
     float start = k / float(LAYERS) * STAGGER;
-    float t = (progress - start - SWEEP * clamp(p.x / size.x, 0.0, 1.0)) / LIFE;
+    float t = (progress - start - SWEEP * (1.0 - clamp(p.x / size.x, 0.0, 1.0))) / LIFE;
     if (t <= 0.0 || t >= 1.0) continue;
 
     // Éclatement : chaque couche s'écarte du centre et part dans sa propre direction.
     float2 speed = float2(-130.0 + 260.0 * hash(float2(k, 1.0)), -160.0 + 280.0 * hash(float2(k, 2.0)));
-    float burst = 1.0 + (0.2 + 0.7 * hash(float2(k, 3.0))) * t;
+    float depth = 1.0 - k / float(LAYERS);
+    float burst = 1.0 + (0.1 + 1.1 * depth) * t;
     float2 src = center + (p - center - speed * t) / burst;
 
     if (!inCard(src) || layerOf(src) != k) continue;
-    if (length(fract(src / GRAIN) - 0.5) > mix(0.75, 0.25, t)) continue;
-    return image.eval(src + origin) * (1.0 - t * t);
+    half4 color = image.eval(src + origin);
+    float light = 1.0 + (depth - 0.5) * min(t * 5.0, 1.0);
+    color.rgb = min(color.rgb * light, color.aaa);
+    return color * (1.0 - t * t);
   }
   return half4(0.0);
 }

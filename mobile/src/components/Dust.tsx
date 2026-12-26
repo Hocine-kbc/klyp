@@ -1,15 +1,18 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { Canvas, Fill, ImageShader, Shader, Skia, useImage } from '@shopify/react-native-skia';
 import Animated, { useAnimatedStyle, useDerivedValue, type SharedValue } from 'react-native-reanimated';
 import { DUST_SKSL } from './dustShader';
+import { getPhotoDisplay, getPhotoThumbnail, peekPhotoThumbnail } from '../lib/photoThumbnails';
 
 // Marge autour de la carte pour que les grains puissent en sortir.
 const PAD = 160;
 const effect = Skia.RuntimeEffect.Make(DUST_SKSL);
 
 export interface DustProps {
-  uri: string;
+  assetId: string;
+  /** Utilisé quand le module natif ne fournit pas de fichier (Android). */
+  src: string;
   width: number;
   height: number;
   progress: SharedValue<number>;
@@ -17,7 +20,23 @@ export interface DustProps {
   ready: SharedValue<number>;
 }
 
-export function Dust({ uri, width, height, progress, ready }: DustProps) {
+export function Dust({ assetId, src, width, height, progress, ready }: DustProps) {
+  // Skia ne lit pas un identifiant d'asset : il faut attendre le fichier, avant le swipe.
+  const [uri, setUri] = useState(() => peekPhotoThumbnail(assetId));
+  useEffect(() => {
+    if (uri) return undefined;
+    let alive = true;
+    getPhotoThumbnail(assetId)
+      .catch(() => null)
+      .then((found) => found ?? getPhotoDisplay(assetId))
+      .catch(() => null)
+      .then((found) => {
+        if (alive) setUri(found ?? src);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [assetId, src, uri]);
   const image = useImage(uri);
 
   useEffect(() => {

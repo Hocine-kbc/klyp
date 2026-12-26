@@ -15,6 +15,7 @@ export function createInitialState(): PersistedState {
     version: 1,
     decisions: {},
     recentlyDeleted: {},
+    deletedTotal: 0,
     history: [],
     lastMediaId: null,
     sortOrder: 'chronological',
@@ -46,6 +47,11 @@ export async function loadPersistedState(): Promise<PersistedState> {
         parsed.recentlyDeleted && typeof parsed.recentlyDeleted === 'object'
           ? parsed.recentlyDeleted
           : {},
+      // Anciennes sauvegardes sans compteur : on repart des suppressions déjà enregistrées.
+      deletedTotal:
+        typeof parsed.deletedTotal === 'number'
+          ? parsed.deletedTotal
+          : Object.keys(parsed.recentlyDeleted ?? {}).length,
       history: Array.isArray(parsed.history) ? parsed.history : [],
       lastMediaId: typeof parsed.lastMediaId === 'string' ? parsed.lastMediaId : null,
       sortOrder: parsed.sortOrder === 'random' ? 'random' : 'chronological',

@@ -49,6 +49,8 @@ const SWIPE_VELOCITY = 720;
 const REVEAL_DISTANCE = 150;
 const UNDER_FADE = 0.38;
 const DUST_MS = 750;
+// Part de l'éclatement atteinte tant que le doigt tient la photo.
+const HELD_DUST = 0.3;
 const AnimatedBlurView = Animated.createAnimatedComponent(BlurView);
 
 function LiquidGauge({
@@ -419,6 +421,7 @@ function DeckCard({
         .onUpdate((event) => {
           translateX.value = event.translationX;
           translateY.value = event.translationY * 0.16;
+          dust.value = HELD_DUST * Math.min(1, Math.max(0, -event.translationX) / (SWIPE_THRESHOLD * 2));
           reveal.value = Math.min(1, Math.abs(event.translationX) / REVEAL_DISTANCE);
         })
         .onEnd((event) => {
@@ -428,6 +431,7 @@ function DeckCard({
             translateX.value = withSpring(0, { damping: 20, stiffness: 280 });
             translateY.value = withSpring(0, { damping: 20, stiffness: 280 });
             reveal.value = withSpring(0, { damping: 20, stiffness: 280 });
+            dust.value = withTiming(0, { duration: 220 });
             return;
           }
           const decision: Decision =
@@ -550,7 +554,8 @@ function DeckCard({
           </Animated.View>
           {(active || evaporating) && item.type === 'photo' && width > 0 ? (
             <Dust
-              uri={peekPhotoThumbnail(item.id) ?? item.src}
+              assetId={item.id}
+              src={item.src}
               width={width}
               height={height}
               progress={dust}

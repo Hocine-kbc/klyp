@@ -402,7 +402,12 @@ export function KlypProvider({ children }: { children: React.ReactNode }) {
         setState((prev) => {
           const nextDeleted = { ...prev.recentlyDeleted };
           for (const id of ids) nextDeleted[id] = now;
-          return { ...prev, recentlyDeleted: nextDeleted, dismissedLimitAt: 0 };
+          return {
+            ...prev,
+            recentlyDeleted: nextDeleted,
+            deletedTotal: prev.deletedTotal + ids.length,
+            dismissedLimitAt: 0,
+          };
         });
         showToast(
           ids.length === 1
@@ -470,6 +475,7 @@ export function KlypProvider({ children }: { children: React.ReactNode }) {
       themeMode: prev.themeMode,
       batchLimit: prev.batchLimit,
       sortOrder: prev.sortOrder,
+      deletedTotal: prev.deletedTotal,
     }));
     undoKeepCache.current.clear();
     setIsResetDialogOpen(false);

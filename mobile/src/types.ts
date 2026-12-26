@@ -66,6 +66,8 @@ export interface PersistedState {
   version: number;
   decisions: Record<string, Decision>;
   recentlyDeleted: Record<string, string>;
+  /** Cumul des suppressions depuis le début ; survit à la réinitialisation du tri. */
+  deletedTotal: number;
   history: HistoryEntry[];
   lastMediaId: string | null;
   sortOrder: SortOrder;

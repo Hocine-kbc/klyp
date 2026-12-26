@@ -267,13 +267,16 @@ export function SummaryScreen() {
             </View>
             <Text style={[styles.statValue, { color: colors.red }]}>{stats.trashed}</Text>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Corbeille</Text>
+            <Text style={[styles.statTotal, { color: colors.textMuted }]}>
+              {state.deletedTotal} supprimée{state.deletedTotal > 1 ? 's' : ''} au total
+            </Text>
           </LiquidGlass>
         </Pressable>
         <LiquidGlass variant="card" style={styles.statCard}>
           <View style={[styles.statIcon, { backgroundColor: 'rgba(148,163,184,0.16)' }]}>
             <X size={16} color={colors.textMuted} strokeWidth={2.2} />
           </View>
-          <Text style={[styles.statValue, { color: colors.text }]}>{stats.deleted}</Text>
+          <Text style={[styles.statValue, { color: colors.text }]}>{state.deletedTotal}</Text>
           <Text style={[styles.statLabel, { color: colors.textMuted }]}>Supprimées</Text>
         </LiquidGlass>
       </View>
@@ -453,6 +456,7 @@ const styles = StyleSheet.create({
   },
   statValue: { fontSize: 24, fontWeight: '800' },
   statLabel: { fontSize: 11, fontWeight: '600' },
+  statTotal: { fontSize: 10, fontWeight: '600', textAlign: 'center', paddingHorizontal: 4 },
   continueBtn: {
     minHeight: 48,
     borderRadius: 18,
